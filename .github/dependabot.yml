@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "0 10 * * *"
+      timezone: "Asia/Tokyo"
+
+  - package-ecosystem: "gradle"
+    directory: "/android/server"
+    schedule:
+      interval: "cron"
+      cronjob: "0 10 * * *"
+      timezone: "Asia/Tokyo"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "0 10 * * *"
+      timezone: "Asia/Tokyo"

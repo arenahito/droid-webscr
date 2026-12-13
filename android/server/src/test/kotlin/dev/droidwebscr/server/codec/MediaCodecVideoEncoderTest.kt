@@ -7,6 +7,23 @@ import kotlin.test.assertSame
 
 class MediaCodecVideoEncoderTest {
     @Test
+    fun `preserves the startup failure and retains the rollback failure`() {
+        val startup = StartupFailure("start")
+        val rollback = IllegalStateException("rollback")
+        val failure = assertFailsWith<StartupFailure> {
+            startOwnedCodec(
+                createCodec = { Any() },
+                configureCodec = {},
+                createInputSurface = { Any() },
+                startCodec = { throw startup },
+                rollback = { _, _ -> throw rollback },
+            )
+        }
+        assertSame(startup, failure)
+        assertSame(rollback, failure.suppressed.single())
+    }
+
+    @Test
     fun `rolls back an acquired codec when startup fails`() {
         StartupFailurePoint.entries.forEach { failurePoint ->
             val codec = Any()

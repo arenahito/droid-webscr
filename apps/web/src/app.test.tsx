@@ -21,6 +21,15 @@ import { VideoPipeline, VideoPipelineSnapshot } from "./decoder/video-pipeline.j
 import { FakeBinaryWebSocket, SessionSocket } from "./transport/session-socket.js";
 import webPackageJson from "../package.json" with { type: "json" };
 
+function setupVideoCanvas(bounds: DOMRect) {
+  const canvas = screen.getByLabelText<HTMLCanvasElement>("Android video canvas");
+  canvas.getBoundingClientRect = () => bounds;
+  // Synthetic events do not register active pointer IDs in jsdom.
+  canvas.setPointerCapture = vi.fn();
+  canvas.releasePointerCapture = vi.fn();
+  return canvas;
+}
+
 describe("DroidWebscrApp", () => {
   it("does not repeat discovery when runtime config resolves to the same origin", async () => {
     const fetchMock = vi.fn(async (url: string) =>
@@ -1637,23 +1646,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    const setPointerCapture = vi.fn();
-    const releasePointerCapture = vi.fn();
-    canvas.setPointerCapture = setPointerCapture;
-    canvas.releasePointerCapture = releasePointerCapture;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 10,
-        right: 110,
-        toJSON: () => ({}),
-        top: 20,
-        width: 100,
-        x: 10,
-        y: 20,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(10, 20, 100, 100));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -1765,8 +1758,8 @@ describe("DroidWebscrApp", () => {
         .filter((frame) => frame.ok && frame.value.header.type === MessageType.ControlText)
         .map((frame) => (frame.ok ? new TextDecoder().decode(frame.value.payload) : "")),
     ).toEqual(["A", "agent", "語"]);
-    expect(setPointerCapture).toHaveBeenCalledWith(23);
-    expect(releasePointerCapture).toHaveBeenCalledWith(23);
+    expect(canvas.setPointerCapture).toHaveBeenCalledWith(23);
+    expect(canvas.releasePointerCapture).toHaveBeenCalledWith(23);
   });
 
   it("sends wheel input as Android scroll control frames", async () => {
@@ -1811,19 +1804,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 10,
-        right: 110,
-        toJSON: () => ({}),
-        top: 20,
-        width: 100,
-        x: 10,
-        y: 20,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(10, 20, 100, 100));
 
     fireEvent.wheel(canvas, { clientX: 60, clientY: 70, deltaY: 120 });
     fireEvent.wheel(canvas, { clientX: 60, clientY: 70, deltaY: 120, shiftKey: true });
@@ -1882,19 +1863,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 10, clientY: 50, pointerId: 101 });
     fireEvent.pointerMove(canvas, { buttons: 1, clientX: 90, clientY: 50, pointerId: 101 });
@@ -1958,19 +1927,7 @@ describe("DroidWebscrApp", () => {
     sockets[0]!.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 10, clientY: 50, pointerId: 101 });
     fireEvent.pointerMove(canvas, { buttons: 1, clientX: 90, clientY: 50, pointerId: 101 });
@@ -2026,19 +1983,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 10, clientY: 50, pointerId: 101 });
     fireEvent.pointerMove(canvas, { buttons: 1, clientX: 90, clientY: 50, pointerId: 101 });
@@ -2095,19 +2040,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 10, clientY: 50, pointerId: 101 });
     fireEvent.pointerMove(canvas, { buttons: 1, clientX: 90, clientY: 50, pointerId: 101 });
@@ -2171,19 +2104,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 20, clientY: 40, pointerId: 101 });
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 80, clientY: 160, pointerId: 202 });
@@ -2249,19 +2170,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     for (let pointerId = 1; pointerId <= 11; pointerId += 1) {
       fireEvent.pointerDown(canvas, { buttons: 1, clientX: 50, clientY: 50, pointerId });
@@ -2312,19 +2221,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -2398,19 +2295,7 @@ describe("DroidWebscrApp", () => {
 
     await screen.findByRole("button", { name: /Pixel 8 emulator-5554/ });
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -2467,19 +2352,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -2562,19 +2435,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 240,
-        height: 200,
-        left: 25,
-        right: 125,
-        toJSON: () => ({}),
-        top: 40,
-        width: 100,
-        x: 25,
-        y: 40,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(25, 40, 100, 200));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -2671,19 +2532,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -2758,19 +2607,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -2845,19 +2682,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, {
       buttons: 1,
@@ -2970,19 +2795,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 200,
-        height: 200,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 200));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 20, clientY: 40, pointerId: 101 });
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 80, clientY: 160, pointerId: 202 });
@@ -3039,19 +2852,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 10, clientY: 50, pointerId: 101 });
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 50, clientY: 50, pointerId: 202 });
@@ -3109,19 +2910,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 10, clientY: 50, pointerId: 101 });
     fireEvent.pointerMove(canvas, { buttons: 1, clientX: 90, clientY: 50, pointerId: 101 });
@@ -3203,19 +2992,7 @@ describe("DroidWebscrApp", () => {
     socket.receive(new Uint8Array([1, 2, 3]));
     await screen.findByText("Video ready");
 
-    const canvas = screen.getByLabelText("Android video canvas") as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        bottom: 100,
-        height: 100,
-        left: 0,
-        right: 100,
-        toJSON: () => ({}),
-        top: 0,
-        width: 100,
-        x: 0,
-        y: 0,
-      }) as DOMRect;
+    const canvas = setupVideoCanvas(new DOMRect(0, 0, 100, 100));
 
     fireEvent.pointerDown(canvas, { buttons: 1, clientX: 10, clientY: 50, pointerId: 101 });
     fireEvent.pointerMove(canvas, { buttons: 1, clientX: 90, clientY: 50, pointerId: 101 });
@@ -3519,7 +3296,9 @@ describe("DroidWebscrApp", () => {
     expect(logResizer).toHaveClass("hovered");
     fireEvent.mouseLeave(logResizer);
     expect(logResizer).not.toHaveClass("hovered");
-    fireEvent.pointerDown(logResizer, { clientY: 584 });
+    logResizer.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(logResizer, { clientY: 584, pointerId: 19 });
+    expect(logResizer.setPointerCapture).toHaveBeenCalledWith(19);
     fireEvent.pointerMove(window, { clientY: 520 });
     await waitFor(() =>
       expect(

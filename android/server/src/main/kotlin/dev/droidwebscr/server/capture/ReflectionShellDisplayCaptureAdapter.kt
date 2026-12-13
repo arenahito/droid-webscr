@@ -1,13 +1,14 @@
 package dev.droidwebscr.server.capture
 
 import android.view.Surface
+import dev.droidwebscr.server.log.bestEffort
 
 class ReflectionShellDisplayCaptureAdapter : ShellDisplayCaptureAdapter {
     override fun start(config: CaptureConfig, inputSurface: Any): CaptureSession {
         val surface = inputSurface as Surface
         createVirtualDisplay(config, surface)?.let { virtualDisplay ->
             return CaptureSession {
-                runCatching {
+                bestEffort("release virtual display") {
                     virtualDisplay.javaClass.getMethod("release").invoke(virtualDisplay)
                 }
             }
@@ -117,14 +118,14 @@ class ReflectionShellDisplayCaptureAdapter : ShellDisplayCaptureAdapter {
     }
 
     private fun destroyDisplay(surfaceControl: Class<*>, displayToken: Any) {
-        runCatching {
+        bestEffort("destroy display") {
             surfaceControl.getMethod("destroyDisplay", Class.forName("android.os.IBinder"))
                 .invoke(null, displayToken)
         }
     }
 
     private fun setDisplayPowerMode(surfaceControl: Class<*>, displayToken: Any, mode: Int) {
-        runCatching {
+        bestEffort("set display power mode to $mode") {
             surfaceControl.getMethod(
                 "setDisplayPowerMode",
                 Class.forName("android.os.IBinder"),

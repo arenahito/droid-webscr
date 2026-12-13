@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Surface
+import dev.droidwebscr.server.log.bestEffort
 import java.nio.ByteBuffer
 
 class MediaCodecVideoEncoder : VideoEncoder {
@@ -99,9 +100,9 @@ class MediaCodecVideoEncoder : VideoEncoder {
     }
 
     private fun releaseCodec(codec: MediaCodec, surface: Surface?) {
-        runCatching { codec.stop() }
-        runCatching { codec.release() }
-        surface?.let { inputSurface -> runCatching { inputSurface.release() } }
+        bestEffort("stop video codec") { codec.stop() }
+        bestEffort("release video codec") { codec.release() }
+        bestEffort("release encoder input surface") { surface?.release() }
     }
 }
 
@@ -126,7 +127,12 @@ internal fun <C, S> startOwnedCodec(
         startCodec(codec)
         return StartedCodec(codec = codec, surface = createdSurface)
     } catch (error: Throwable) {
-        runCatching { rollback(codec, surface) }
+        try {
+            rollback(codec, surface)
+        } catch (failure: Exception) {
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            if (failure !== error) error.addSuppressed(failure)
+        }
         throw error
     }
 }

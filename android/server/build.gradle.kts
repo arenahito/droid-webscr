@@ -1,5 +1,5 @@
 plugins {
-    kotlin("jvm") version "2.4.0"
+    kotlin("jvm") version "2.5.0"
     application
     jacoco
 }
@@ -24,6 +24,10 @@ fun latestAndroidJar(): File {
         ?.maxByOrNull { (version, _) -> version }
         ?.second
     return jar ?: error("No android.jar was found under ${platforms.absolutePath}.")
+}
+
+jacoco {
+    toolVersion = "0.8.16"
 }
 
 kotlin {

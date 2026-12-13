@@ -3,6 +3,7 @@ package dev.droidwebscr.server.input
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import dev.droidwebscr.server.log.bestEffort
 import java.io.Closeable
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
@@ -368,7 +369,7 @@ internal class UhidTouchDeviceHandle private constructor(
     }
 
     override fun close() {
-        runCatching { Os.close(fd) }
+        bestEffort("close UHID device") { Os.close(fd) }
     }
 
     private fun writeEvent(type: Int, payload: ByteArray): Boolean = runCatching {

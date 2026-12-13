@@ -18,6 +18,6 @@
   },
   "dependencies": {
     "@droid-webscr/shared": "workspace:*",
-    "@yume-chan/adb": "2.6.0"
+    "@yume-chan/adb": "2.6.4"
   }
 }

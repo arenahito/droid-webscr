@@ -14,6 +14,8 @@ import dev.droidwebscr.server.codec.VideoProtocol
 import dev.droidwebscr.server.input.InputDisplayBounds
 import dev.droidwebscr.server.input.InputInjector
 import dev.droidwebscr.server.input.ShellInputInjector
+import dev.droidwebscr.server.log.bestEffort
+import dev.droidwebscr.server.log.logServerWarning
 import dev.droidwebscr.server.protocol.Frame
 import dev.droidwebscr.server.protocol.FrameCodec
 import dev.droidwebscr.server.protocol.FrameHeader
@@ -163,6 +165,7 @@ internal class ActiveVideoSession(
     private val initialVideoSettings: InitialVideoSettings,
     private val firstFrameTimeoutMs: Long = 5_000,
     private val logInfo: (String) -> Unit = { message -> Log.i(TAG, message) },
+    private val logWarning: (String, Throwable) -> Unit = ::logServerWarning,
 ) : Closeable {
     private var active: ActiveSession? = null
     private var videoSettings = VideoSettings(
@@ -189,7 +192,7 @@ internal class ActiveVideoSession(
         if (current != null) {
             logInfo("Display size changed from ${current.displaySize} to $displaySize; restarting capture.")
             active = null
-            current.close(encoder)
+            current.close()
         }
         active = createActiveSession(
             displaySize = displaySize,
@@ -204,8 +207,9 @@ internal class ActiveVideoSession(
 
     @Synchronized
     override fun close() {
-        active?.close(encoder)
+        val current = active
         active = null
+        current?.close()
     }
 
     private fun createActiveSession(displaySize: DisplaySize, bitrate: Int, fps: Int): ActiveSession {
@@ -270,16 +274,27 @@ internal class ActiveVideoSession(
                 videoStream = startedStream,
             )
         } catch (error: Throwable) {
-            videoStream?.let { stream -> runCatching { stream.stop() } }
-            captureSession?.let { session -> runCatching { session.stop() } }
-            if (encoderStarted) {
-                runCatching { encoder.stop() }
-            }
-            (inputInjector as? Closeable)?.let { closeable ->
-                runCatching { closeable.close() }
-            }
+            closeResources(videoStream, captureSession, encoderStarted, inputInjector)
             throw error
         }
+    }
+
+    private fun ActiveSession.close() {
+        closeResources(videoStream, captureSession, encoderStarted = true, inputInjector)
+    }
+
+    private fun closeResources(
+        videoStream: VideoStreamPump?,
+        captureSession: CaptureSession?,
+        encoderStarted: Boolean,
+        inputInjector: InputInjector?,
+    ) {
+        bestEffort("stop video stream", logWarning) { videoStream?.stop() }
+        bestEffort("stop display capture", logWarning) { captureSession?.stop() }
+        if (encoderStarted) {
+            bestEffort("stop video encoder", logWarning) { encoder.stop() }
+        }
+        bestEffort("close input injector", logWarning) { (inputInjector as? Closeable)?.close() }
     }
 
     private data class ActiveSession(
@@ -288,30 +303,7 @@ internal class ActiveVideoSession(
         val displaySize: DisplaySize,
         val inputInjector: InputInjector,
         val videoStream: VideoStreamPump,
-    ) {
-        fun close(encoder: VideoEncoder) {
-            var interrupted = false
-            fun cleanup(closeResource: () -> Unit) {
-                try {
-                    closeResource()
-                } catch (error: Throwable) {
-                    if (error is InterruptedException) {
-                        interrupted = true
-                    }
-                }
-            }
-
-            cleanup(videoStream::stop)
-            cleanup(captureSession::stop)
-            cleanup(encoder::stop)
-            (inputInjector as? Closeable)?.let { closeable ->
-                cleanup(closeable::close)
-            }
-            if (interrupted) {
-                Thread.currentThread().interrupt()
-            }
-        }
-    }
+    )
 
     private data class VideoSettings(
         val bitrate: Int,
@@ -351,14 +343,18 @@ private class DisplaySizeMonitor(
 
     private fun monitor() {
         while (running.get()) {
-            runCatching { onDisplaySize(readDisplaySize()) }
-                .onFailure { error -> Log.w(TAG, "Display size monitor failed.", error) }
-            runCatching { Thread.sleep(DISPLAY_MONITOR_INTERVAL_MS) }
+            bestEffort("monitor display size") { onDisplaySize(readDisplaySize()) }
+            if (!running.get()) return
+            try {
+                Thread.sleep(DISPLAY_MONITOR_INTERVAL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
         }
     }
 
     private companion object {
-        const val TAG = "droid-webscr"
         const val DISPLAY_MONITOR_INTERVAL_MS = 500L
         const val DISPLAY_MONITOR_JOIN_TIMEOUT_MS = 500L
     }

@@ -11,17 +11,17 @@
     }
   },
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "dev": "tsc -p tsconfig.build.json --watch",
     "lint": "oxlint --config ../../oxlint.json src",
     "test": "vitest run",
     "type-check": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@fastify/middie": "9.3.2",
-    "@fastify/websocket": "11.2.0",
-    "fastify": "5.8.5",
-    "pino": "10.3.1"
+    "@fastify/middie": "9.4.0",
+    "@fastify/websocket": "11.3.8",
+    "fastify": "5.12.9",
+    "pino": "10.4.0"
   },
   "devDependencies": {
     "@droid-webscr/adb": "workspace:*",
@@ -29,6 +29,6 @@
     "@droid-webscr/protocol": "workspace:*",
     "@droid-webscr/transport": "workspace:*",
     "@types/connect": "^3.4.38",
-    "@types/ws": "8.18.1"
+    "@types/ws": "8.18.2"
   }
 }

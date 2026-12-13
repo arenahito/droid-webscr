@@ -1,9 +1,42 @@
 package dev.droidwebscr.server.input
 
 import android.os.SystemClock
+import dev.droidwebscr.server.log.bestEffort
+import dev.droidwebscr.server.log.logServerWarning
+import java.lang.reflect.Method
 import java.util.concurrent.TimeUnit
 
+internal class OptionalMotionSetter(
+    eventClass: Class<*>,
+    name: String,
+    logWarning: (String, Throwable) -> Unit = ::logServerWarning,
+) {
+    private var method: Method? = null
+    private val operation = "invoke MotionEvent.$name"
+    private var warned = false
+    private val warnOnce: (String, Throwable) -> Unit = { message, error ->
+        if (!warned) {
+            warned = true
+            logWarning(message, error)
+        }
+    }
+
+    init {
+        bestEffort("resolve MotionEvent.$name", logWarning) {
+            method = eventClass.getMethod(name, Int::class.javaPrimitiveType)
+        }
+    }
+
+    fun applyTo(event: Any, value: Int) {
+        val setter = method ?: return
+        bestEffort(operation, warnOnce) { setter.invoke(event, value) }
+    }
+}
+
 class ReflectionInputEventAdapter : InputEventAdapter {
+    private val motionEventClass by lazy { Class.forName("android.view.MotionEvent") }
+    private val displayIdSetter by lazy { OptionalMotionSetter(motionEventClass, "setDisplayId") }
+    private val actionButtonSetter by lazy { OptionalMotionSetter(motionEventClass, "setActionButton") }
     private val pointerEventClock = PointerEventClock()
     private val pointerGestureState = PointerGestureState()
     private val shellPointerFallback = ShellPointerFallback()
@@ -140,7 +173,6 @@ class ReflectionInputEventAdapter : InputEventAdapter {
         horizontalScroll: Float = 0f,
         verticalScroll: Float = 0f,
     ): Any {
-        val motionEventClass = Class.forName("android.view.MotionEvent")
         val pointerPropertiesClass = Class.forName("android.view.MotionEvent\$PointerProperties")
         val pointerCoordsClass = Class.forName("android.view.MotionEvent\$PointerCoords")
         val setAxisValue = pointerCoordsClass.getMethod(
@@ -200,7 +232,7 @@ class ReflectionInputEventAdapter : InputEventAdapter {
             gesture.source,
             0,
         ))
-        setDisplayId(motionEvent, gesture.displayId)
+        displayIdSetter.applyTo(motionEvent, gesture.displayId)
         return motionEvent
     }
 
@@ -240,18 +272,9 @@ class ReflectionInputEventAdapter : InputEventAdapter {
         return event
     }
 
-    private fun setDisplayId(event: Any, displayId: Int): Any {
-        runCatching {
-            event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(event, displayId)
-        }
-        return event
-    }
-
     private fun setActionButton(event: Any, actionButton: Int): Any {
         if (actionButton != 0) {
-            runCatching {
-                event.javaClass.getMethod("setActionButton", Int::class.javaPrimitiveType).invoke(event, actionButton)
-            }
+            actionButtonSetter.applyTo(event, actionButton)
         }
         return event
     }

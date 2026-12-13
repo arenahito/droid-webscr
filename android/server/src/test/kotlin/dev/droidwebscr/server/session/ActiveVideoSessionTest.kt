@@ -29,6 +29,19 @@ import kotlin.test.assertTrue
 
 class ActiveVideoSessionTest {
     @Test
+    fun `reports a failed capture stop and still closes remaining resources`() {
+        val fixture = ActiveVideoSessionFixture(framePlans = mutableListOf(true))
+        fixture.session.start(PORTRAIT_DISPLAY)
+        val failure = IllegalStateException("stop")
+        fixture.captureBackend.sessions.single().stopFailure = failure
+        fixture.session.close()
+
+        assertEquals(1, fixture.encoder.stopCount)
+        assertEquals(1, fixture.inputInjectors.single().closeCount)
+        assertEquals(listOf<Throwable>(failure), fixture.warnings)
+    }
+
+    @Test
     fun `retains the latest video settings when display size changes`() {
         val fixture = ActiveVideoSessionFixture(framePlans = mutableListOf(true, true))
 
@@ -105,6 +118,7 @@ class ActiveVideoSessionTest {
         val captureBackend = RecordingCaptureBackend()
         val encoder = RecordingVideoEncoder(framePlans)
         val inputInjectors = mutableListOf<RecordingInputInjector>()
+        val warnings = mutableListOf<Throwable>()
         val session = ActiveVideoSession(
             captureBackend = captureBackend,
             encoder = encoder,
@@ -115,6 +129,7 @@ class ActiveVideoSessionTest {
             initialVideoSettings = InitialVideoSettings(bitrateMbps = 4, fps = 30),
             firstFrameTimeoutMs = firstFrameTimeoutMs,
             logInfo = {},
+            logWarning = { _, error -> warnings.add(error) },
         )
     }
 
@@ -155,11 +170,13 @@ class ActiveVideoSessionTest {
     }
 
     private class RecordingCaptureSession : CaptureSession {
+        var stopFailure: Throwable? = null
         var stopCount = 0
             private set
 
         override fun stop() {
             stopCount += 1
+            stopFailure?.let { throw it }
         }
     }
 

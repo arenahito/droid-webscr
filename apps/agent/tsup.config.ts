@@ -4,7 +4,6 @@ import { workspaceAliases } from "../../tools/vitest-workspace-aliases.js";
 
 export default defineConfig({
   clean: true,
-  dts: true,
   entry: {
     index: "src/index.ts",
     main: "src/main.ts",

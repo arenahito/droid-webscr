@@ -1093,6 +1093,11 @@ select:disabled {
   padding: 14px;
 }
 
+.dialog-body [role="alert"] {
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
 .dialog-actions {
   border-top: 1px solid var(--color-border);
   justify-content: flex-end;

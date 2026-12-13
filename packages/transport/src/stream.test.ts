@@ -1,11 +1,62 @@
 import { describe, expect, it } from "vitest";
-import { encodeFrame } from "@droid-webscr/protocol";
-import { createFrameHeader } from "@droid-webscr/protocol";
-import { MessageType } from "@droid-webscr/protocol";
-import { StreamId } from "@droid-webscr/protocol";
+import {
+  createFrameHeader,
+  encodeFrame,
+  FRAME_HEADER_LENGTH,
+  MessageType,
+  StreamId,
+} from "@droid-webscr/protocol";
 import { FrameAssembler, readFrames } from "./stream.js";
 
 describe("transport frame assembly", () => {
+  it("keeps frames in order across reused chunks containing complete and partial frames", () => {
+    const assembler = new FrameAssembler();
+    const header = createFrameHeader({ type: MessageType.VideoFrame });
+    const payloads = [3, 4, 5].map((value) => new Uint8Array([1, 2, value]));
+    const frameLength = FRAME_HEADER_LENGTH + 3;
+    const batch = new Uint8Array(frameLength * payloads.length);
+    for (const [index, payload] of payloads.entries()) {
+      batch.set(encodeFrame({ header, payload }), index * frameLength);
+    }
+
+    const first = assembler.push(batch.subarray(0, -1));
+    expect(assembler.bufferedBytes).toBe(frameLength - 1);
+    batch.fill(0, 0, -1);
+    const last = assembler.push(batch.subarray(-1));
+    batch.fill(0);
+
+    expect(first.map((frame) => frame.payload)).toEqual(payloads.slice(0, 2));
+    expect(last.map((frame) => frame.payload)).toEqual(payloads.slice(2));
+    expect(assembler.bufferedBytes).toBe(0);
+  });
+
+  it("handles many small fragments and a trailing partial header at the buffer limit", () => {
+    const payload = Uint8Array.from({ length: 8192 }, (_, index) => index % 251);
+    const encoded = encodeFrame({
+      header: createFrameHeader({ type: MessageType.VideoFrame }),
+      payload,
+    });
+    const assembler = new FrameAssembler({ maxBufferedBytes: encoded.length + 7 });
+    const chunk = new Uint8Array(17);
+    let offset = 0;
+    while (offset + chunk.length < encoded.length) {
+      chunk.set(encoded.subarray(offset, offset + chunk.length));
+      expect(assembler.push(chunk)).toEqual([]);
+      offset += chunk.length;
+    }
+    const tail = new Uint8Array(encoded.length - offset + 7);
+    tail.set(encoded.subarray(offset));
+    tail.set(encoded.subarray(0, 7), encoded.length - offset);
+    const [first] = assembler.push(tail);
+    expect(assembler.bufferedBytes).toBe(7);
+    encoded[encoded.length - 1] = 255;
+    const [next] = assembler.push(encoded.subarray(7));
+
+    expect(first?.payload).toEqual(payload);
+    expect(next?.payload.at(-1)).toBe(255);
+    expect(assembler.bufferedBytes).toBe(0);
+  });
+
   it("assembles complete protocol frames from partial chunks", () => {
     const encoded = encodeFrame({
       header: createFrameHeader({

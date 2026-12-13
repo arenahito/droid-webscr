@@ -45,7 +45,8 @@ import {
 } from "./decoder/video-pipeline.js";
 import { DeviceDescriptor } from "./features/devices/device-types.js";
 import { AgentClient, createHttpAgentClient } from "./features/session/agent-client.js";
-import { appendLogs } from "./features/session/log-drawer-state.js";
+import { isVisibleLogLine, LogEntry, LogLevel } from "./features/session/log-drawer-state.js";
+import { useDeviceLogs } from "./features/session/use-device-logs.js";
 import {
   reduceSessionState,
   SessionRecord,
@@ -64,7 +65,6 @@ import webPackageJson from "../package.json" with { type: "json" };
 const disconnectedPhoneIconUrl = new URL("./assets/disconnected-phone.png", import.meta.url).href;
 const appVersionLabel = `v${webPackageJson.version}`;
 const collapsedLogHeightPx = 34;
-const deviceLogFlushIntervalMs = 500;
 
 export interface DroidWebscrAppProps {
   readonly client?: AgentClient | undefined;
@@ -81,9 +81,6 @@ export interface InitialAgentConfig {
   readonly authToken?: string | undefined;
 }
 
-type NormalizedLogLevel = "debug" | "error" | "info" | "verbose" | "warn";
-type LogLevel = "all" | Exclude<NormalizedLogLevel, "verbose">;
-type DeviceLogStatus = "idle" | "connecting" | "tailing" | "error";
 type DialogKind = "endpoint" | "keyevent" | "power" | undefined;
 
 interface PinchGesture {
@@ -122,7 +119,6 @@ const defaultSessionState: SessionState = {
 
 const fallbackRuntimeConfig = {
   bindHost: "127.0.0.1",
-  clipboardEnabled: false,
   port: 7391,
 };
 
@@ -163,6 +159,7 @@ export function DroidWebscrApp({
   );
   const [devices, setDevices] = React.useState<readonly DeviceDescriptor[]>([]);
   const [loadingDevices, setLoadingDevices] = React.useState(true);
+  const deviceRequestRef = React.useRef(0);
   const [theme, setTheme] = React.useState<ThemePreference>(() => readTheme(storage));
   const [videoSnapshot, setVideoSnapshot] = React.useState<VideoPipelineSnapshot | undefined>();
   const [captureMessage, setCaptureMessage] = React.useState("Ready to capture");
@@ -174,6 +171,9 @@ export function DroidWebscrApp({
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [dialog, setDialog] = React.useState<DialogKind>();
   const [dialogValue, setDialogValue] = React.useState("");
+  const [endpointError, setEndpointError] = React.useState<string>();
+  const [connecting, setConnecting] = React.useState(false);
+  const connectionAttempt = React.useRef(0);
   const [toast, setToast] = React.useState<string | undefined>();
   const [logLevel, setLogLevel] = React.useState<LogLevel>("info");
   const [autoscroll, setAutoscroll] = React.useState(true);
@@ -181,13 +181,11 @@ export function DroidWebscrApp({
   const [logHeight, setLogHeight] = React.useState(180);
   const [logCollapsed, setLogCollapsed] = React.useState(true);
   const [logResizing, setLogResizing] = React.useState(false);
-  const [deviceLogEnabled, setDeviceLogEnabled] = React.useState(false);
-  const [deviceLogs, setDeviceLogs] = React.useState<readonly string[]>([]);
-  const [deviceLogStatus, setDeviceLogStatus] = React.useState<DeviceLogStatus>("idle");
   const [state, dispatch] = React.useReducer(reduceSessionState, defaultSessionState);
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const textInputRef = React.useRef<HTMLTextAreaElement | null>(null);
   const sessionSocketRef = React.useRef<SessionSocket | undefined>(undefined);
+  const sessionGenerationRef = React.useRef(0);
   const controlReadyRef = React.useRef(false);
   const videoPipelineRef = React.useRef<VideoPipeline | undefined>(undefined);
   const activePointerSlotsRef = React.useRef(new Map<number, number>());
@@ -196,9 +194,6 @@ export function DroidWebscrApp({
   const pointerSlotFrameQueueRef = React.useRef(new Map<number, Promise<void>>());
   const pointerGestureGenerationRef = React.useRef(new Map<number, number>());
   const pointerQueueGenerationRef = React.useRef(0);
-  const pendingDeviceLogsRef = React.useRef<string[]>([]);
-  const deviceLogFlushTimerRef = React.useRef<number | undefined>(undefined);
-  const deviceLogSerialRef = React.useRef<string | undefined>(undefined);
   const pinchGestureRef = React.useRef<PinchGesture | undefined>(undefined);
   const [pinchOverlay, setPinchOverlay] = React.useState<PinchOverlayState | undefined>(undefined);
   const sequenceRef = React.useRef(1n);
@@ -243,6 +238,7 @@ export function DroidWebscrApp({
     setCaptureMessage("Capturing PNG");
     try {
       const blob = await captureCanvasPng(canvas);
+      if (captureGenerationRef.current !== generation) return;
       setCaptureMessage("Copying PNG");
       await copyPngToClipboard(blob);
       if (captureGenerationRef.current !== generation) {
@@ -263,38 +259,6 @@ export function DroidWebscrApp({
       }
     }
   }, [notify, videoSnapshot]);
-
-  const clearPendingDeviceLogs = React.useCallback(() => {
-    pendingDeviceLogsRef.current = [];
-    /* v8 ignore next 4 -- clearing a pending browser timer depends on sub-frame UI timing. */
-    if (deviceLogFlushTimerRef.current !== undefined) {
-      window.clearTimeout(deviceLogFlushTimerRef.current);
-      deviceLogFlushTimerRef.current = undefined;
-    }
-  }, []);
-
-  const flushPendingDeviceLogs = React.useCallback(() => {
-    const entries = pendingDeviceLogsRef.current;
-    pendingDeviceLogsRef.current = [];
-    deviceLogFlushTimerRef.current = undefined;
-    /* v8 ignore next -- zero-entry flushes are timer cleanup guards with no visible state change. */
-    if (entries.length > 0) {
-      setDeviceLogs((current) => appendLogs(current, entries));
-    }
-  }, []);
-
-  const enqueueDeviceLog = React.useCallback(
-    (line: string) => {
-      pendingDeviceLogsRef.current.push(line);
-      if (deviceLogFlushTimerRef.current === undefined) {
-        deviceLogFlushTimerRef.current = window.setTimeout(
-          flushPendingDeviceLogs,
-          deviceLogFlushIntervalMs,
-        );
-      }
-    },
-    [flushPendingDeviceLogs],
-  );
 
   const setLogHeightFromClientY = React.useCallback((clientY: number) => {
     const nextHeight = Math.round(window.innerHeight - clientY);
@@ -322,121 +286,72 @@ export function DroidWebscrApp({
     };
   }, [logResizing, setLogHeightFromClientY]);
 
-  const refreshDevices = React.useCallback(async () => {
-    setLoadingDevices(true);
-    try {
-      const nextDevices = await agentClient.listDevices();
-      setDevices(nextDevices);
-      const firstAuthorized = nextDevices.find(
-        (device) => device.authorizationState === "authorized",
-      );
-      if (!state.selectedSerial && firstAuthorized) {
-        dispatch({ serial: firstAuthorized.serial, type: "select-device" });
+  const loadDevices = React.useCallback(
+    async (scan: boolean, successMessage?: string) => {
+      const request = ++deviceRequestRef.current;
+      setLoadingDevices(true);
+      try {
+        const nextDevices = useDesignApiFallback
+          ? designFallbackDevices()
+          : await (scan && agentClient.scanDevices
+              ? agentClient.scanDevices()
+              : agentClient.listDevices());
+        if (request !== deviceRequestRef.current) return;
+        setDevices(nextDevices);
+        dispatch({ type: "devices-loaded", devices: nextDevices });
+        if (successMessage) notify(successMessage);
+      } catch (error) {
+        if (request !== deviceRequestRef.current) return;
+        const message =
+          error instanceof Error
+            ? error.message
+            : scan
+              ? "Device scan failed"
+              : "Device listing failed";
+        notify(message);
+      } finally {
+        if (request === deviceRequestRef.current) setLoadingDevices(false);
       }
-    } catch (error) {
-      if (isFrontendDevServerApiFallback(error)) {
-        setDevices(designFallbackDevices());
-        if (!state.selectedSerial) {
-          dispatch({ serial: "192.168.1.42:5555", type: "select-device" });
-        }
-        return;
-      }
-      dispatch({
-        message: error instanceof Error ? error.message : "Device listing failed",
-        type: "failed",
-      });
-      notify(error instanceof Error ? error.message : "Device listing failed");
-    } finally {
-      setLoadingDevices(false);
-    }
-  }, [agentClient, notify, state.selectedSerial]);
+    },
+    [agentClient, notify, useDesignApiFallback],
+  );
+
+  const refreshDeviceList = React.useCallback(
+    (successMessage?: string) => loadDevices(true, successMessage),
+    [loadDevices],
+  );
 
   React.useEffect(() => {
-    void refreshDevices();
-    if (!useDesignApiFallback) {
-      void agentClient
-        .getRuntimeConfig?.()
-        .then((config) => {
-          persistAgentBaseUrl(
-            createAgentEndpointUrl(config.bindHost, config.port, agentBaseUrl),
-            setAgentBaseUrl,
-            storage,
-          );
-        })
-        .catch(ignoreAsyncError);
-    }
-  }, [agentBaseUrl, agentClient, refreshDevices, storage, useDesignApiFallback]);
-
-  React.useEffect(() => {
-    const serial = state.selectedSerial;
-    clearPendingDeviceLogs();
-    if (deviceLogSerialRef.current !== serial) {
-      deviceLogSerialRef.current = serial;
-      setDeviceLogs([]);
-    }
-    if (!serial) {
-      setDeviceLogStatus("idle");
-      return undefined;
-    }
-    if (!deviceLogEnabled) {
-      setDeviceLogStatus("idle");
-      return undefined;
-    }
-    setDeviceLogs([]);
-    setDeviceLogStatus("connecting");
-    const controller = new AbortController();
-    const tailPromise = agentClient.tailDeviceLogs
-      ? agentClient.tailDeviceLogs(serial, {
-          onLine: (line) => {
-            /* v8 ignore next 3 -- late tail lines after AbortSignal are race-dependent. */
-            if (controller.signal.aborted) {
-              return;
-            }
-            setDeviceLogStatus("tailing");
-            enqueueDeviceLog(line);
-          },
-          signal: controller.signal,
-        })
-      : Promise.reject(new Error("Device log tail is unavailable"));
-    void tailPromise
-      .then(() => {
-        /* v8 ignore next 3 -- a normally completed live tail is not produced by the agent API. */
-        if (!controller.signal.aborted) {
-          setDeviceLogStatus("idle");
-        }
-      })
-      .catch((error) => {
-        /* v8 ignore next 3 -- tail rejection after abort is race-dependent. */
-        if (controller.signal.aborted) {
-          return;
-        }
-        setDeviceLogStatus("error");
-        /* v8 ignore next -- client failures are normalized to Error objects in tests. */
-        notify(error instanceof Error ? error.message : "Device log tail failed");
-      });
+    void loadDevices(false);
     return () => {
-      controller.abort();
-      clearPendingDeviceLogs();
+      deviceRequestRef.current += 1;
     };
-  }, [
-    agentClient,
-    clearPendingDeviceLogs,
-    deviceLogEnabled,
-    enqueueDeviceLog,
-    notify,
-    state.selectedSerial,
-  ]);
+  }, [loadDevices]);
+
+  React.useEffect(() => {
+    if (useDesignApiFallback) return;
+    let active = true;
+    void agentClient
+      .getRuntimeConfig?.()
+      .then((config) => {
+        if (!active) return;
+        const url = createAgentEndpointUrl(config.bindHost, config.port, agentBaseUrl);
+        if (agentBaseUrl || new URL(url).origin !== window.location.origin) {
+          setAgentBaseUrl(url);
+        }
+        storage.setItem(agentEndpointStorageKey, url);
+      })
+      .catch(ignoreAsyncError);
+    return () => {
+      active = false;
+    };
+  }, [agentBaseUrl, agentClient, storage, useDesignApiFallback]);
 
   const finishSession = React.useCallback(
-    (options: {
-      readonly closeSocket: boolean;
-      readonly expectedSocket?: SessionSocket | undefined;
-    }) => {
+    (options: { readonly closeSocket: boolean }) => {
       const socket = sessionSocketRef.current;
-      if (options.expectedSocket && socket !== options.expectedSocket) {
-        return;
-      }
       const pipeline = videoPipelineRef.current;
+      sessionGenerationRef.current += 1;
       pointerQueueGenerationRef.current += 1;
       activePointerSlotsRef.current.clear();
       pointerPositionsRef.current.clear();
@@ -478,41 +393,44 @@ export function DroidWebscrApp({
       setRotation(0);
       dispatch({ serial, type: "select-device" });
       dispatch({ type: "start-requested" });
+      const generation = ++sessionGenerationRef.current;
+      const isCurrent = () => generation === sessionGenerationRef.current;
       try {
         const session = await agentClient.createSession(serial, { bitrateMbps, fps });
+        if (!isCurrent()) return;
         const socket = createSessionSocketForRuntime(session);
         sessionSocketRef.current = socket;
         socket.onClose(() => {
-          finishSession({ closeSocket: false, expectedSocket: socket });
+          if (isCurrent()) finishSession({ closeSocket: false });
         });
         const canvas = canvasRef.current;
         if (canvas) {
           const pipeline = videoPipelineFactory(canvas, (message) => {
+            if (!isCurrent()) return;
             dispatch({ message, type: "failed" });
             notify(message);
           });
           videoPipelineRef.current = pipeline;
+          let displayed: VideoPipelineSnapshot | undefined;
           socket.onFrame((frame) => {
-            if (sessionSocketRef.current !== socket || videoPipelineRef.current !== pipeline) {
-              return;
-            }
+            if (!isCurrent()) return;
             void pipeline.acceptFrame(frame).then((snapshot) => {
-              if (sessionSocketRef.current !== socket || videoPipelineRef.current !== pipeline) {
-                return;
+              if (!isCurrent()) return;
+              if (!displayed || videoDisplayChanged(displayed, snapshot)) {
+                displayed = snapshot;
+                setVideoSnapshot(snapshot);
               }
-              setVideoSnapshot(snapshot);
             });
           });
         }
         await socket.waitUntilOpen();
+        if (!isCurrent()) return;
         await socket.send(createSessionHelloFrame(nextSequence(sequenceRef)));
-        /* v8 ignore next 3 -- stale socket replacement during waitUntilOpen needs artificial races. */
-        if (sessionSocketRef.current !== socket) {
-          return;
-        }
+        if (!isCurrent()) return;
         setControlReady(true);
         dispatch({ session, type: "start-succeeded" });
       } catch (error) {
+        if (!isCurrent()) return;
         finishSession({ closeSocket: true });
         const message = error instanceof Error ? error.message : "Session creation failed";
         dispatch({ message, type: "failed" });
@@ -677,65 +595,41 @@ export function DroidWebscrApp({
     [sendControlFrame],
   );
 
-  const refreshDeviceList = React.useCallback(
-    async (successMessage?: string): Promise<void> => {
-      try {
-        setLoadingDevices(true);
-        const nextDevices = await (agentClient.scanDevices?.() ?? agentClient.listDevices());
-        setDevices(nextDevices);
-        if (successMessage) {
-          notify(successMessage);
-        }
-      } catch (error) {
-        dispatch({
-          /* v8 ignore next -- client failures are normalized to Error objects in tests. */
-          message: error instanceof Error ? error.message : "Device scan failed",
-          type: "failed",
-        });
-        /* v8 ignore next -- client failures are normalized to Error objects in tests. */
-        notify(error instanceof Error ? error.message : "Device scan failed");
-      } finally {
-        setLoadingDevices(false);
-      }
-    },
-    [agentClient, notify],
-  );
-
   const submitDialog = React.useCallback(async () => {
     const value = dialogValue.trim();
-    if (dialog === "endpoint" && !value) {
-      return;
-    }
-    if (dialog === "keyevent") {
+    if (dialog === "endpoint") {
+      if (!value || connecting) return;
+      const attempt = ++connectionAttempt.current;
+      setConnecting(true);
+      setEndpointError(undefined);
+      try {
+        if (!agentClient.connectEndpoint) throw new Error("Endpoint connection is unavailable");
+        await agentClient.connectEndpoint(value);
+      } catch (error) {
+        if (attempt === connectionAttempt.current) {
+          setConnecting(false);
+          setEndpointError(error instanceof Error ? error.message : "Agent operation failed");
+        }
+        return;
+      }
+      if (attempt !== connectionAttempt.current) return;
+      setConnecting(false);
+      notify("Endpoint connected");
+      void refreshDeviceList();
+    } else if (dialog === "keyevent") {
       const keyCode = parseAndroidKeyCode(value);
       if (keyCode === undefined) {
         return;
       }
       sendAndroidKeyEvent(keyCode);
-      setDialog(undefined);
-      setDialogValue("");
-      return;
+    } else if (dialog === "power") {
+      sendSystemAction("power");
     }
-    try {
-      if (dialog === "endpoint") {
-        await agentClient.connectEndpoint?.(value);
-        notify("Endpoint connected");
-        await refreshDeviceList();
-      }
-      if (dialog === "power") {
-        sendSystemAction("power");
-      }
-      setDialog(undefined);
-      setDialogValue("");
-    } catch (error) {
-      dispatch({
-        /* v8 ignore next -- client failures are normalized to Error objects in tests. */
-        message: error instanceof Error ? error.message : "Agent operation failed",
-        type: "failed",
-      });
-    }
+    setDialog(undefined);
+    setDialogValue("");
   }, [
     agentClient,
+    connecting,
     dialog,
     dialogValue,
     notify,
@@ -1190,24 +1084,10 @@ export function DroidWebscrApp({
 
   React.useEffect(
     () => () => {
-      const socket = sessionSocketRef.current;
-      const pipeline = videoPipelineRef.current;
-      pointerQueueGenerationRef.current += 1;
-      activePointerSlotsRef.current.clear();
-      pointerPositionsRef.current.clear();
-      pointerFrameQueueRef.current.clear();
-      pointerSlotFrameQueueRef.current.clear();
-      pointerGestureGenerationRef.current.clear();
-      pinchGestureRef.current = undefined;
-      setPinchOverlay(undefined);
-      sessionSocketRef.current = undefined;
-      setControlReady(false);
-      videoPipelineRef.current = undefined;
-      closeSessionResource(socket);
-      closeSessionResource(pipeline);
-      clearCanvas(canvasRef.current);
+      connectionAttempt.current += 1;
+      finishSession({ closeSocket: true });
     },
-    [setControlReady],
+    [finishSession],
   );
 
   return (
@@ -1244,13 +1124,17 @@ export function DroidWebscrApp({
             devices={devices}
             loading={loadingDevices}
             onConnectEndpoint={() => {
+              setEndpointError(undefined);
               setDialog("endpoint");
               setDialogValue("");
             }}
             onDisconnect={async (serial) => {
-              await agentClient.disconnectDevice?.(serial);
-              notify("Device disconnected");
-              await refreshDeviceList();
+              try {
+                await agentClient.disconnectDevice?.(serial);
+                await refreshDeviceList("Device disconnected");
+              } catch (error) {
+                notify(error instanceof Error ? error.message : "Device disconnect failed");
+              }
             }}
             onRefreshDevices={() => void refreshDeviceList("Devices refreshed")}
             onSelect={(serial) => dispatch({ serial, type: "select-device" })}
@@ -1296,19 +1180,15 @@ export function DroidWebscrApp({
       </div>
       <LogDrawer
         autoscroll={autoscroll}
-        canStart={Boolean(state.selectedSerial)}
+        client={agentClient}
+        serial={
+          selectedDevice?.authorizationState === "authorized" ? selectedDevice.serial : undefined
+        }
+        notify={notify}
         collapsed={logCollapsed}
-        emptyMessage={describeDeviceLogEmptyState(
-          state.selectedSerial,
-          deviceLogStatus,
-          deviceLogEnabled,
-        )}
-        enabled={deviceLogEnabled}
         level={logLevel}
-        logs={deviceLogs}
         resizing={logResizing}
         onAutoscrollChange={setAutoscroll}
-        onClear={() => setDeviceLogs([])}
         onCollapsedChange={(collapsed) => {
           setLogCollapsed(collapsed);
           if (collapsed) {
@@ -1316,12 +1196,6 @@ export function DroidWebscrApp({
           }
         }}
         onLevelChange={setLogLevel}
-        onLogEnabledChange={(enabled) => {
-          if (enabled) {
-            setDeviceLogs([]);
-          }
-          setDeviceLogEnabled(enabled);
-        }}
         onResizeStart={(clientY) => {
           setLogHeightFromClientY(clientY);
           setLogResizing(true);
@@ -1331,16 +1205,27 @@ export function DroidWebscrApp({
       />
       {dialog ? (
         <Dialog
+          connecting={connecting}
+          error={endpointError}
           kind={dialog}
           onCancel={() => {
+            connectionAttempt.current += 1;
+            setConnecting(false);
             setDialog(undefined);
           }}
           onSubmit={() => void submitDialog()}
-          onValueChange={setDialogValue}
+          onValueChange={(value) => {
+            setEndpointError(undefined);
+            setDialogValue(value);
+          }}
           value={dialogValue}
         />
       ) : null}
-      {toast ? <div className="toast">{toast}</div> : null}
+      {toast ? (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      ) : null}
     </main>
   );
 }
@@ -1606,7 +1491,7 @@ function Sidebar({
                   <button
                     data-control-id="device.startSession"
                     data-device-serial={device.serial}
-                    disabled={sessionActive}
+                    disabled={sessionActive || device.authorizationState !== "authorized"}
                     onClick={() => {
                       onStartSession(device);
                       setOpenSerial(undefined);
@@ -1640,7 +1525,7 @@ function Sidebar({
         <h2>ADD DEVICE</h2>
         <Button
           data-control-id="device.refresh"
-          disabled={sessionActive}
+          disabled={sessionActive || loading}
           onClick={onRefreshDevices}
           variant="outline"
         >
@@ -2200,42 +2085,36 @@ function AndroidControls({
 
 function LogDrawer({
   autoscroll,
-  canStart,
+  client,
   collapsed,
-  emptyMessage,
-  enabled,
   level,
-  logs,
+  notify,
+  serial,
   onAutoscrollChange,
-  onClear,
   onCollapsedChange,
   onLevelChange,
-  onLogEnabledChange,
   onResizeStart,
   onWrapLinesChange,
   resizing,
   wrapLines,
 }: {
   readonly autoscroll: boolean;
-  readonly canStart: boolean;
+  readonly client: AgentClient;
   readonly collapsed: boolean;
-  readonly emptyMessage: string;
-  readonly enabled: boolean;
   readonly level: LogLevel;
-  readonly logs: readonly string[];
+  readonly notify: (message: string) => void;
+  readonly serial: string | undefined;
   readonly onAutoscrollChange: (enabled: boolean) => void;
-  readonly onClear: () => void;
   readonly onCollapsedChange: (collapsed: boolean) => void;
   readonly onLevelChange: (level: LogLevel) => void;
-  readonly onLogEnabledChange: (enabled: boolean) => void;
   readonly onResizeStart: (clientY: number) => void;
   readonly onWrapLinesChange: (enabled: boolean) => void;
   readonly resizing: boolean;
   readonly wrapLines: boolean;
 }): React.ReactElement {
+  const { logs, enabled, emptyMessage, clear, toggle } = useDeviceLogs(client, serial, notify);
   const [resizerHovered, setResizerHovered] = React.useState(false);
   const [autoscrollPaused, setAutoscrollPaused] = React.useState(false);
-  const ignoreAutoscrollEventsUntilRef = React.useRef(0);
   const linesRef = React.useRef<HTMLDivElement | null>(null);
   const visibleLogs = React.useMemo(
     () => (collapsed ? [] : logs.filter((log) => isVisibleLogLine(log, level))),
@@ -2254,22 +2133,11 @@ function LogDrawer({
     const lines = linesRef.current;
     /* v8 ignore next -- the log list ref is present while the mounted drawer can autoscroll. */
     if (lines) {
-      const ignoreUntil = Date.now() + 120;
-      ignoreAutoscrollEventsUntilRef.current = ignoreUntil;
       lines.scrollTop = lines.scrollHeight;
-      window.setTimeout(() => {
-        if (ignoreAutoscrollEventsUntilRef.current <= ignoreUntil) {
-          ignoreAutoscrollEventsUntilRef.current = 0;
-        }
-      }, 120);
     }
-  }, [autoscroll, autoscrollPaused, collapsed, visibleLogs.length]);
+  }, [autoscroll, autoscrollPaused, collapsed, level, visibleLogs.at(-1)?.id, wrapLines]);
   const handleLogScroll = React.useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
-      if (Date.now() < ignoreAutoscrollEventsUntilRef.current) {
-        return;
-      }
-      /* v8 ignore next 3 -- scroll events while autoscroll is disabled do not change visible behavior. */
       if (!autoscroll) {
         return;
       }
@@ -2325,8 +2193,8 @@ function LogDrawer({
               aria-label={enabled ? "Stop log" : "Start log"}
               className="log-tail-toggle"
               data-control-id={enabled ? "log.stop" : "log.start"}
-              disabled={!canStart}
-              onClick={() => onLogEnabledChange(!enabled)}
+              disabled={!serial}
+              onClick={toggle}
               size="sm"
               variant={enabled ? "outline" : "secondary"}
             >
@@ -2356,7 +2224,7 @@ function LogDrawer({
             <Button
               aria-label="Clear logs"
               data-control-id="log.clear"
-              onClick={onClear}
+              onClick={clear}
               size="sm"
               variant="outline"
             >
@@ -2386,19 +2254,23 @@ function LogDrawer({
           onScroll={handleLogScroll}
           ref={linesRef}
         >
-          {visibleLogs.length === 0 ? (
-            <p>{emptyMessage}</p>
-          ) : (
-            visibleLogs.map((log, index) => <LogLine key={`${log}-${index}`} value={log} />)
-          )}
+          {visibleLogs.length === 0 ? <p>{emptyMessage}</p> : <LogRows logs={visibleLogs} />}
         </div>
       )}
     </section>
   );
 }
 
-function LogLine({ value }: { readonly value: string }): React.ReactElement {
-  const parsed = parseLogLine(value);
+const LogRows = React.memo(function LogRows({ logs }: { readonly logs: readonly LogEntry[] }) {
+  return logs.map((log) => <LogLine key={log.id} entry={log} />);
+});
+
+const LogLine = React.memo(function LogLine({
+  entry,
+}: {
+  readonly entry: LogEntry;
+}): React.ReactElement {
+  const { parsed, value } = entry;
   if (!parsed) {
     return <p className="log-line-plain">{value}</p>;
   }
@@ -2410,19 +2282,23 @@ function LogLine({ value }: { readonly value: string }): React.ReactElement {
       <span className="log-line-message">{parsed.message}</span>
     </p>
   );
-}
+});
 
 function isLogScrolledToBottom(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
 }
 
 function Dialog({
+  connecting,
+  error,
   kind,
   onCancel,
   onSubmit,
   onValueChange,
   value,
 }: {
+  readonly connecting: boolean;
+  readonly error: string | undefined;
   readonly kind: Exclude<DialogKind, undefined>;
   readonly onCancel: () => void;
   readonly onSubmit: () => void;
@@ -2441,6 +2317,14 @@ function Dialog({
       aria-label={title}
       aria-labelledby="dialog-title"
       className="dialog-backdrop"
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Escape") onCancel();
+        if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+          event.preventDefault();
+          onSubmit();
+        }
+      }}
       role="dialog"
     >
       <div className="dialog">
@@ -2455,12 +2339,14 @@ function Dialog({
                 <input
                   autoFocus
                   data-control-id="device.endpointInput"
+                  readOnly={connecting}
                   onChange={(event) => onValueChange(event.target.value)}
                   placeholder="192.168.1.40:5555"
                   value={value}
                 />
               </label>
               <p>Use this when the device is not already visible in adb devices.</p>
+              {error ? <p role="alert">{error}</p> : null}
             </>
           ) : null}
           {kind === "keyevent" ? (
@@ -2487,40 +2373,30 @@ function Dialog({
           ) : null}
         </div>
         <div className="dialog-actions">
+          <Button data-control-id="dialog.cancel" onClick={onCancel} variant="outline">
+            {connecting ? "Close" : "Cancel"}
+          </Button>
           {kind === "power" ? (
-            <>
-              <Button data-control-id="dialog.cancel" onClick={onCancel} variant="outline">
-                Cancel
-              </Button>
-              <Button data-control-id="android.power.send" onClick={onSubmit} variant="outline">
-                Send power
-              </Button>
-            </>
-          ) : null}
-          {kind === "keyevent" ? (
-            <>
-              <Button data-control-id="dialog.cancel" onClick={onCancel} variant="outline">
-                Cancel
-              </Button>
-              <Button
-                data-control-id="android.keyCodeSend"
-                disabled={keyCode === undefined}
-                onClick={onSubmit}
-              >
-                Send key event
-              </Button>
-            </>
-          ) : null}
-          {kind === "endpoint" ? (
-            <>
-              <Button data-control-id="dialog.cancel" onClick={onCancel} variant="outline">
-                Cancel
-              </Button>
-              <Button data-control-id="device.endpointConnect" onClick={onSubmit}>
-                Connect
-              </Button>
-            </>
-          ) : null}
+            <Button data-control-id="android.power.send" onClick={onSubmit} variant="outline">
+              Send power
+            </Button>
+          ) : kind === "keyevent" ? (
+            <Button
+              data-control-id="android.keyCodeSend"
+              disabled={keyCode === undefined}
+              onClick={onSubmit}
+            >
+              Send key event
+            </Button>
+          ) : (
+            <Button
+              data-control-id="device.endpointConnect"
+              disabled={connecting || !value.trim()}
+              onClick={onSubmit}
+            >
+              {connecting ? "Connecting…" : "Connect"}
+            </Button>
+          )}
         </div>
       </div>
     </div>
@@ -2553,14 +2429,6 @@ function readInitialAgentConfig(): InitialAgentConfig {
 function shouldUseDesignApiFallback(client: AgentClient | undefined): boolean {
   return (
     client === undefined && typeof window !== "undefined" && window.location.protocol === "file:"
-  );
-}
-
-function isFrontendDevServerApiFallback(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.message.includes("Agent API did not return") ||
-      error.message.includes("Device listing failed with HTTP 404"))
   );
 }
 
@@ -2654,21 +2522,6 @@ function isTextEditingTarget(target: EventTarget | null): boolean {
   );
 }
 
-function persistAgentBaseUrl(
-  url: string,
-  setAgentBaseUrl: (url: string) => void,
-  storage: StorageLike,
-): void {
-  setAgentBaseUrl(url);
-  /* v8 ignore start -- current callers always persist a concrete agent endpoint URL. */
-  if (url) {
-    storage.setItem(agentEndpointStorageKey, url);
-    return;
-  }
-  storage.removeItem(agentEndpointStorageKey);
-  /* v8 ignore stop */
-}
-
 function createDefaultSessionSocket(session: SessionRecord, agentBaseUrl: string): SessionSocket {
   return createSessionSocket(
     createSessionSocketUrl(
@@ -2741,130 +2594,19 @@ function extractInsertedText(event: Event): string | undefined {
   return inputEvent.data && inputEvent.data.length > 0 ? inputEvent.data : undefined;
 }
 
-function parseLogLine(value: string):
-  | {
-      readonly area: string;
-      readonly label: string;
-      readonly level: NormalizedLogLevel;
-      readonly message: string;
-      readonly time: string;
-    }
-  | undefined {
-  const logcatMatch =
-    /^(?<time>\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d{3})?)\s+\d+\s+\d+\s+(?<label>[VDIWEFA])\s+(?<area>[^:]+):\s*(?<message>.*)$/.exec(
-      value,
-    );
-  const logcatGroups = logcatMatch?.groups;
-  if (logcatGroups) {
-    const { area, label, message, time } = logcatGroups;
-    /* v8 ignore next -- the regex only captures labels understood by normalizeLogcatLevel. */
-    const level = label ? normalizeLogcatLevel(label) : undefined;
-    /* v8 ignore next -- named captures are present when the logcat regex matches. */
-    if (area && label && level && message !== undefined && time) {
-      return { area: area.trim(), label, level, message, time };
-    }
-  }
-
-  const appStyleMatch =
-    /^(?<time>\d{2}:\d{2}:\d{2}(?:\.\d{3})?)\s+(?<level>DEBUG|ERROR|INFO|WARN)\s+(?<rest>.*)$/.exec(
-      value,
-    );
-  const groups = appStyleMatch?.groups;
-  if (!groups) {
-    return undefined;
-  }
-  const { level, rest: rawRest, time } = groups;
-  if (
-    !time ||
-    !rawRest ||
-    (level !== "DEBUG" && level !== "ERROR" && level !== "INFO" && level !== "WARN")
-  ) {
-    return undefined;
-  }
-  const rest = rawRest.trimStart();
-  const [area = "", ...messageParts] = rest.split(/\s+/);
-  return {
-    area,
-    label: level,
-    level: normalizeAppLogLevel(level),
-    message: messageParts.join(" "),
-    time,
-  };
-}
-
-function normalizeLogcatLevel(label: string): NormalizedLogLevel | undefined {
-  if (label === "V") {
-    return "verbose";
-  }
-  if (label === "D") {
-    return "debug";
-  }
-  if (label === "I") {
-    return "info";
-  }
-  if (label === "W") {
-    return "warn";
-  }
-  /* v8 ignore next -- E/F/A share the same severity branch. */
-  if (label === "E" || label === "F" || label === "A") {
-    return "error";
-  }
-  /* v8 ignore next -- parseLogLine only calls this after a regex that restricts labels. */
-  return undefined;
-}
-
-function normalizeAppLogLevel(level: "DEBUG" | "ERROR" | "INFO" | "WARN"): NormalizedLogLevel {
-  if (level === "DEBUG") {
-    return "debug";
-  }
-  if (level === "ERROR") {
-    return "error";
-  }
-  if (level === "WARN") {
-    return "warn";
-  }
-  return "info";
-}
-
-function isVisibleLogLine(value: string, level: LogLevel): boolean {
-  if (level === "all") {
-    return true;
-  }
-  const parsed = parseLogLine(value);
-  return parsed ? logLevelRank(parsed.level) >= logLevelRank(level) : false;
-}
-
-function logLevelRank(level: NormalizedLogLevel): number {
-  if (level === "verbose") {
-    return 0;
-  }
-  if (level === "debug") {
-    return 1;
-  }
-  if (level === "info") {
-    return 2;
-  }
-  if (level === "warn") {
-    return 3;
-  }
-  return 4;
-}
-
-function describeDeviceLogEmptyState(
-  selectedSerial: string | undefined,
-  status: DeviceLogStatus,
-  enabled: boolean,
-): string {
-  if (!selectedSerial) {
-    return "Select a device to view logs";
-  }
-  if (!enabled) {
-    return "Start log collection to view device logs";
-  }
-  if (status === "error") {
-    return "Device log tail unavailable";
-  }
-  return "Waiting for device logs";
+function videoDisplayChanged(
+  previous: VideoPipelineSnapshot,
+  next: VideoPipelineSnapshot,
+): boolean {
+  return (
+    previous.configured !== next.configured ||
+    previous.decodedFrames > 0 !== next.decodedFrames > 0 ||
+    previous.status !== next.status ||
+    previous.lastError !== next.lastError ||
+    previous.pressure !== next.pressure ||
+    previous.videoSize?.height !== next.videoSize?.height ||
+    previous.videoSize?.width !== next.videoSize?.width
+  );
 }
 
 function describeVideoStatus(snapshot: VideoPipelineSnapshot | undefined): {

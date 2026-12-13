@@ -7,6 +7,19 @@ import { StreamId, classifyStream } from "./streams.js";
 const payload = new Uint8Array([1, 2, 3, 4]);
 
 describe("binary frame codec", () => {
+  it("keeps the decoded payload when a Node socket buffer is reused", () => {
+    const encoded = encodeFrame({
+      header: createFrameHeader({ type: MessageType.VideoFrame }),
+      payload,
+    });
+    const input = Buffer.alloc(encoded.length + 8).subarray(8);
+    input.set(encoded);
+    const decoded = decodeFrame(input);
+    input.fill(0);
+
+    expect(decoded.ok && [...decoded.value.payload]).toEqual([...payload]);
+  });
+
   it("round-trips every frame field exactly with a big-endian 40-byte header", () => {
     const header = createFrameHeader({
       flags: 0x00ff,

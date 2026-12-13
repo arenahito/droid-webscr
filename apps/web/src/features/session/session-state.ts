@@ -1,3 +1,5 @@
+import type { DeviceDescriptor } from "../devices/device-types.js";
+
 export interface SessionRecord {
   readonly sessionId: string;
   readonly serial: string;
@@ -11,6 +13,7 @@ export interface SessionState {
 }
 
 export type SessionAction =
+  | { readonly devices: readonly DeviceDescriptor[]; readonly type: "devices-loaded" }
   | { readonly serial: string; readonly type: "select-device" }
   | { readonly type: "start-requested" }
   | { readonly session: SessionRecord; readonly type: "start-succeeded" }
@@ -21,6 +24,17 @@ export type ErrorDomain = "agent" | "android" | "network" | "protocol" | "securi
 
 export function reduceSessionState(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
+    case "devices-loaded": {
+      if (
+        state.session ||
+        state.phase === "starting" ||
+        action.devices.some((device) => device.serial === state.selectedSerial)
+      ) {
+        return state;
+      }
+      const first = action.devices.find((device) => device.authorizationState === "authorized");
+      return { ...state, selectedSerial: first?.serial };
+    }
     case "select-device":
       return { ...state, selectedSerial: action.serial };
     case "start-requested":

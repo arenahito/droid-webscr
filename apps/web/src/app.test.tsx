@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { Profiler } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   createFrameHeader,
@@ -15,11 +16,210 @@ import {
   DroidWebscrApp,
 } from "./app.js";
 import { createMemoryStorage } from "./lib/memory-storage.js";
+import type { DeviceLogTailOptions } from "./features/session/agent-client.js";
 import { VideoPipeline, VideoPipelineSnapshot } from "./decoder/video-pipeline.js";
 import { FakeBinaryWebSocket, SessionSocket } from "./transport/session-socket.js";
 import webPackageJson from "../package.json" with { type: "json" };
 
 describe("DroidWebscrApp", () => {
+  it("does not repeat discovery when runtime config resolves to the same origin", async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith("/api/config")
+        ? jsonResponse({
+            bindHost: window.location.hostname,
+            port: Number(window.location.port || 80),
+          })
+        : jsonResponse({ devices: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<DroidWebscrApp storage={createMemoryStorage()} />);
+      await screen.findByText("No Android devices detected");
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/devices", "/api/config"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not refetch devices or runtime settings when selecting a device", async () => {
+    const listDevices = vi.fn(async () => [
+      { authorizationState: "authorized" as const, serial: "first" },
+      { authorizationState: "authorized" as const, serial: "second" },
+    ]);
+    const getRuntimeConfig = vi.fn(async () => ({
+      bindHost: "127.0.0.1",
+      clipboardEnabled: false,
+      port: 7391,
+    }));
+    render(
+      <DroidWebscrApp
+        client={{ createSession: vi.fn(), listDevices, getRuntimeConfig }}
+        initialAgentConfig={{ agentUrl: "http://127.0.0.1:7391" }}
+        storage={createMemoryStorage()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Android device second" }));
+    expect(
+      screen.getByRole("button", { name: "Android device second" }).closest(".device-card"),
+    ).toHaveClass("selected");
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(getRuntimeConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports real API errors without inventing preview devices", async () => {
+    render(
+      <DroidWebscrApp
+        client={{
+          createSession: vi.fn(),
+          listDevices: async () => {
+            throw new Error("Device listing failed with HTTP 404");
+          },
+        }}
+        storage={createMemoryStorage()}
+      />,
+    );
+    await waitFor(() => expect(screen.queryByText("Scanning devices")).toBeNull());
+    expect(screen.getByText("Device listing failed with HTTP 404")).toBeInTheDocument();
+    expect(screen.getByText("No Android devices detected")).toBeInTheDocument();
+  });
+
+  it("selects an available device after a scan and blocks unauthorized menu starts", async () => {
+    const scanDevices = vi.fn(async () => [
+      { authorizationState: "unauthorized" as const, serial: "blocked" },
+      { authorizationState: "authorized" as const, serial: "available" },
+    ]);
+    render(
+      <DroidWebscrApp
+        client={{ createSession: vi.fn(), listDevices: async () => [], scanDevices }}
+        storage={createMemoryStorage()}
+      />,
+    );
+    await screen.findByText("No Android devices detected");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+    await screen.findByText("Devices refreshed");
+    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Open blocked menu" }));
+    expect(screen.getByRole("menuitem", { name: "Start session" })).toBeDisabled();
+  });
+
+  it("keeps decoding without committing the UI on counter-only frame updates", async () => {
+    const socket = new FakeBinaryWebSocket();
+    socket.open();
+    const onRender = vi.fn();
+    const snapshot: VideoPipelineSnapshot = {
+      configured: true,
+      decodedFrames: 0,
+      droppedFrames: 0,
+      lastError: undefined,
+      pressure: false,
+      status: "ready",
+      videoSize: { height: 1280, width: 720 },
+    };
+    const pipeline = new FakeVideoPipeline(snapshot);
+    let frames = 0;
+    pipeline.acceptFrame = async () => ({
+      ...snapshot,
+      decodedFrames: frames++,
+      pressure: frames > 12,
+    });
+    render(
+      <Profiler id="app" onRender={onRender}>
+        <DroidWebscrApp
+          client={{
+            createSession: async (serial) => ({ serial, sessionId: "video", token: "t" }),
+            listDevices: async () => [{ authorizationState: "authorized", serial: "first" }],
+          }}
+          sessionSocketFactory={() => new SessionSocket(socket)}
+          videoPipelineFactory={() => pipeline}
+          storage={createMemoryStorage()}
+        />
+      </Profiler>,
+    );
+    await screen.findByText("first", { selector: "small" });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Session video");
+    const frame = () =>
+      act(async () => {
+        socket.receive(new Uint8Array([1]));
+      });
+    await frame();
+    const capture = document.querySelector('[data-control-id="android.capture"]');
+    expect(capture).toBeDisabled();
+    await frame();
+    expect(capture).toBeEnabled();
+    onRender.mockClear();
+    for (let i = 0; i < 10; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- each frame must reach React in a separate turn.
+      await frame();
+    }
+    expect(frames).toBe(12);
+    expect(onRender).not.toHaveBeenCalled();
+    await frame();
+    expect(screen.getByText("Decode pressure")).toBeInTheDocument();
+  });
+
+  it("follows the last log line when changing filters reveals earlier lines", async () => {
+    render(
+      <DroidWebscrApp
+        client={{
+          createSession: vi.fn(),
+          listDevices: async () => [{ authorizationState: "authorized", serial: "first" }],
+          tailDeviceLogs: async (_, { onLine }) => {
+            onLine("10:42:10 DEBUG tag earlier");
+            onLine("10:42:11 ERROR tag latest");
+          },
+        }}
+        storage={createMemoryStorage()}
+      />,
+    );
+    await screen.findByRole("button", { name: "Android device first" });
+    fireEvent.click(screen.getByRole("button", { name: "Expand device log" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start log" }));
+    await screen.findByText("latest");
+    const lines = document.querySelector<HTMLElement>(".log-lines");
+    setLogScrollMetrics(lines, { clientHeight: 100, scrollHeight: 250 });
+    fireEvent.change(screen.getByRole("combobox", { name: "Log level" }), {
+      target: { value: "all" },
+    });
+    expect(screen.getByText("earlier")).toBeInTheDocument();
+    expect(lines?.scrollTop).toBe(250);
+  });
+
+  it("clears buffered lines and preserves the last batch when stopping the log", async () => {
+    let tail!: DeviceLogTailOptions;
+    render(
+      <DroidWebscrApp
+        client={{
+          createSession: vi.fn(),
+          listDevices: async () => [{ authorizationState: "authorized", serial: "first" }],
+          tailDeviceLogs: (_, options) => {
+            tail = options;
+            return new Promise<void>((resolve) =>
+              options.signal.addEventListener("abort", () => resolve()),
+            );
+          },
+        }}
+        storage={createMemoryStorage()}
+      />,
+    );
+    await screen.findByRole("button", { name: "Android device first" });
+    fireEvent.click(screen.getByRole("button", { name: "Expand device log" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start log" }));
+    vi.useFakeTimers();
+    try {
+      act(() => tail.onLine("10:42:10 INFO tag before clear"));
+      fireEvent.click(screen.getByRole("button", { name: "Clear logs" }));
+      act(() => vi.advanceTimersByTime(600));
+      expect(screen.queryByText("before clear")).toBeNull();
+      act(() => tail.onLine("10:42:11 INFO tag before stop"));
+      fireEvent.click(screen.getByRole("button", { name: "Stop log" }));
+      expect(tail.signal.aborted).toBe(true);
+      expect(screen.getByText("before stop")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the web package version in the brand", async () => {
     render(
       <DroidWebscrApp
@@ -402,7 +602,17 @@ describe("DroidWebscrApp", () => {
     );
     expect(capture).toBeEnabled();
 
+    let finishCapture!: BlobCallback;
+    canvas.toBlob = (callback) => {
+      finishCapture = callback;
+    };
+    await user.click(capture!);
     await user.click(screen.getByRole("button", { name: "Stop" }));
+    await act(async () => finishCapture(png));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-control-id="android.captureStatus"]')).toHaveTextContent(
+      "Ready to capture",
+    );
     vi.unstubAllGlobals();
   });
 
@@ -1175,6 +1385,28 @@ describe("DroidWebscrApp", () => {
     );
     expect(screen.queryByText("Video ready")).not.toBeInTheDocument();
     expect(screen.queryByText("Session s-emulator")).not.toBeInTheDocument();
+  });
+
+  it("does not open a socket for a session created after unmount", async () => {
+    const pending = Promise.withResolvers<{ sessionId: string; serial: string; token: string }>();
+    const createSession = vi.fn(() => pending.promise);
+    const sessionSocketFactory = vi.fn(() => new SessionSocket(new FakeBinaryWebSocket()));
+    const { unmount } = render(
+      <DroidWebscrApp
+        client={{
+          createSession,
+          listDevices: async () => [{ authorizationState: "authorized", serial: "first" }],
+        }}
+        sessionSocketFactory={sessionSocketFactory}
+        storage={createMemoryStorage()}
+      />,
+    );
+    await screen.findByRole("button", { name: "Android device first" });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(createSession).toHaveBeenCalledOnce();
+    unmount();
+    await act(async () => pending.resolve({ sessionId: "stale", serial: "first", token: "t" }));
+    expect(sessionSocketFactory).not.toHaveBeenCalled();
   });
 
   it("ignores delayed socket close events after unmount cleanup", async () => {
@@ -3649,6 +3881,38 @@ describe("DroidWebscrApp", () => {
     expect(power.ok && [...power.value.payload]).toEqual([5]);
   });
 
+  it("lets the user dismiss a pending connection and ignores late completion", async () => {
+    const pending = Promise.withResolvers<{ ok: boolean; message: string }>();
+    const connectEndpoint = vi.fn(() => pending.promise);
+    const scanDevices = vi.fn(async () => []);
+    render(
+      <DroidWebscrApp
+        client={{
+          createSession: vi.fn(),
+          listDevices: async () => [],
+          connectEndpoint,
+          scanDevices,
+        }}
+        storage={createMemoryStorage()}
+      />,
+    );
+    await screen.findByText("No Android devices detected");
+    const open = screen.getByRole("button", { name: "Connect by endpoint" });
+    fireEvent.click(open);
+    const input = screen.getByLabelText("ADB endpoint");
+    fireEvent.change(input, { target: { value: "192.168.1.40:5555" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(connectEndpoint).toHaveBeenCalledOnce();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(open);
+    await act(async () => pending.resolve({ ok: true, message: "Connected" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByText("Endpoint connected")).toBeNull();
+    expect(scanDevices).not.toHaveBeenCalled();
+  });
+
   it("connects to a typed ADB endpoint from the access dialog", async () => {
     const user = userEvent.setup();
     const connectEndpoint = vi.fn();
@@ -3691,7 +3955,7 @@ describe("DroidWebscrApp", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows dialog operation errors without closing the dialog", async () => {
+  it("displays endpoint errors in the open dialog and supports keyboard retries and dismissal", async () => {
     const user = userEvent.setup();
     render(
       <DroidWebscrApp
@@ -3715,9 +3979,14 @@ describe("DroidWebscrApp", () => {
     await user.type(screen.getByPlaceholderText("192.168.1.40:5555"), "192.168.1.40:5555");
     await user.click(screen.getByRole("button", { name: "Connect" }));
 
-    await waitFor(() =>
-      expect(screen.getByRole("dialog", { name: "Connect by endpoint" })).toBeInTheDocument(),
-    );
+    const dialog = screen.getByRole("dialog", { name: "Connect by endpoint" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("adb connect failed");
+    await user.type(screen.getByPlaceholderText("192.168.1.40:5555"), "1");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("adb connect failed");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("reports unavailable device log tail support", async () => {
@@ -3742,6 +4011,7 @@ describe("DroidWebscrApp", () => {
 
     expect(await screen.findByText("Device log tail is unavailable")).toBeInTheDocument();
     expect(within(logDrawer).getByText("Device log tail unavailable")).toBeInTheDocument();
+    expect(within(logDrawer).getByRole("button", { name: "Start log" })).toBeEnabled();
   });
 
   it("hides clipboard controls while preserving runtime config compatibility", async () => {

@@ -179,6 +179,10 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext): voi
     }
     const params = request.params as { serial: string };
     const tail = await context.adbProvider.tailDeviceLogs(params.serial);
+    if (reply.raw.destroyed) {
+      await tail.close();
+      return reply;
+    }
     reply.header("cache-control", "no-cache");
     reply.header("connection", "keep-alive");
     reply.header("content-type", "text/event-stream; charset=utf-8");
@@ -189,16 +193,16 @@ export function registerRoutes(app: FastifyInstance, context: RouteContext): voi
       }
     }
     reply.raw.statusCode = 200;
-    /* v8 ignore next 3 -- Fastify inject cannot naturally abort this streaming response. */
-    request.raw.once("close", () => {
-      void tail.close();
-    });
+    let closing: Promise<void> | undefined;
+    const closeTail = () => (closing ??= tail.close());
+    reply.raw.once("close", closeTail);
     try {
       for await (const line of tail.lines) {
         reply.raw.write(formatSseData(line));
       }
     } finally {
-      await tail.close();
+      reply.raw.off("close", closeTail);
+      await closeTail();
       reply.raw.end();
     }
     return reply;

@@ -1,7 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createCanvasRenderer, fitCanvasToViewport } from "./canvas-renderer.js";
 
 describe("canvas renderer", () => {
+  it("releases decoder frames even when drawing fails", () => {
+    const canvas = document.createElement("canvas");
+    const drawImage = vi.fn().mockImplementation(() => {
+      throw new Error("draw failed");
+    });
+    vi.spyOn(canvas, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    const close = vi.fn();
+    const renderer = createCanvasRenderer(canvas);
+    expect(() => renderer.render({ close } as unknown as VideoFrame)).toThrow("draw failed");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("fits portrait and landscape video into the available viewport", () => {
     expect(fitCanvasToViewport({ height: 1280, width: 720 }, { height: 500, width: 1000 })).toEqual(
       { height: 500, left: 360, scale: 0.390625, top: 0, width: 281 },

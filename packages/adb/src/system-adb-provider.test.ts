@@ -55,22 +55,52 @@ describe("SystemAdbProvider process handling", () => {
     await expect(provider.listDevices()).resolves.toMatchObject([{ model: "端末" }]);
   });
 
+  it.each([
+    ["1797091200.123456789", "1797091200.123456789"],
+    ["1797091200.N", "1797091201.000"],
+    ["1797091200.%N", "1797091201.000"],
+  ])(
+    "starts logcat without reading history after a single clock read of %s",
+    async (timestamp, startTime) => {
+      spawnMock
+        .mockImplementationOnce(() => createCompletedChild([Buffer.from(`${timestamp}\r\n`)]))
+        .mockImplementationOnce(() => createCompletedChild([]));
+      const provider = new SystemAdbProvider("adb");
+
+      const tail = await provider.tailDeviceLogs("serial-1");
+      await tail.close();
+
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+      expect(spawnMock.mock.calls[0]?.[1]).toEqual(["-s", "serial-1", "shell", "date", "+%s.%N"]);
+      expect(spawnMock.mock.calls[1]?.[1]).toEqual([
+        "-s",
+        "serial-1",
+        "logcat",
+        "-v",
+        "threadtime",
+        "-T",
+        startTime,
+      ]);
+    },
+  );
+
+  it.each(["", "invalid", "1797091200"])("rejects invalid logcat start time %j", async (time) => {
+    spawnMock.mockImplementation(() => createCompletedChild([Buffer.from(time)]));
+    const provider = new SystemAdbProvider("adb");
+
+    await expect(provider.tailDeviceLogs("serial-1")).rejects.toThrow(
+      "Failed to read device logcat start time.",
+    );
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
   it("decodes multibyte log lines split across chunks", async () => {
     const logLine = "09-11 22:00:01.000  123  456 I Demo: 接続完了";
-    const responses: readonly (readonly Buffer[])[] = [
-      [Buffer.from("100\n")],
-      [Buffer.from("09-11 22:00:01.000\n")],
-      splitInsideCharacter(`${logLine}\n`, "接"),
-    ];
-    let callIndex = 0;
-    spawnMock.mockImplementation(() => {
-      const chunks = responses[callIndex];
-      callIndex += 1;
-      if (!chunks) {
-        throw new Error("Unexpected ADB process invocation.");
-      }
-      return createCompletedChild(chunks);
-    });
+    spawnMock
+      .mockImplementationOnce(() => createCompletedChild([Buffer.from("1797091200.000000000\n")]))
+      .mockImplementationOnce(() =>
+        createCompletedChild(splitInsideCharacter(`${logLine}\n`, "接")),
+      );
     const provider = new SystemAdbProvider("adb");
 
     const tail = await provider.tailDeviceLogs("serial-1");

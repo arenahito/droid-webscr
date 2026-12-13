@@ -102,7 +102,8 @@ export function decodeFrame(
         type: view.getUint16(8, false),
         version,
       },
-      payload: bytes.slice(FRAME_HEADER_LENGTH),
+      // Node Buffer.slice() aliases the socket buffer.
+      payload: new Uint8Array(bytes.subarray(FRAME_HEADER_LENGTH)),
     },
   };
 }

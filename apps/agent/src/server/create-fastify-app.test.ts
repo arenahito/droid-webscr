@@ -597,6 +597,51 @@ describe("agent server", () => {
     await app.close();
   });
 
+  it.each(["startup", "streaming"])(
+    "closes a log tail when the client disconnects during %s",
+    async (phase) => {
+      const context = testContext();
+      const { adbProvider } = context;
+      const serial = "emulator-5554";
+      const disconnected = Promise.withResolvers<void>();
+      const openTail = adbProvider.tailDeviceLogs.bind(adbProvider);
+      adbProvider.tailDeviceLogs = async (device) => {
+        const tail = await openTail(device);
+        if (phase === "startup") {
+          await disconnected.promise;
+        }
+        return tail;
+      };
+      const app = await createFastifyApp(context);
+      app.server.once("request", (_request, response) => {
+        response.once("close", disconnected.resolve);
+      });
+      const controller = new AbortController();
+      try {
+        const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+        const response = fetch(`${baseUrl}/api/devices/${serial}/logs/tail`, {
+          headers: agentAuthHeader,
+          signal: controller.signal,
+        });
+        await waitForCondition(() => adbProvider.activeLogTails(serial).length === 1);
+        if (phase === "streaming") {
+          adbProvider.appendDeviceLog(serial, "live log");
+          expect((await response).status).toBe(200);
+        }
+        controller.abort();
+        if (phase === "startup") {
+          await expect(response).rejects.toMatchObject({ name: "AbortError" });
+        }
+
+        await waitForCondition(() => adbProvider.activeLogTails(serial).length === 0);
+      } finally {
+        controller.abort();
+        await Promise.all(adbProvider.activeLogTails(serial).map((tail) => tail.close()));
+        await app.close();
+      }
+    },
+  );
+
   it("normalizes share URLs for wildcard and IPv6 bind hosts", async () => {
     const wildcard = await createFastifyApp(
       testContext({

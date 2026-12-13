@@ -41,8 +41,11 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): CanvasRenderer 
       canvas.height = size.height;
     },
     render: (frame) => {
-      context?.drawImage(frame, 0, 0, canvas.width, canvas.height);
-      frame.close();
+      try {
+        context?.drawImage(frame, 0, 0, canvas.width, canvas.height);
+      } finally {
+        frame.close();
+      }
     },
   };
 }

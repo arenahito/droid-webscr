@@ -238,21 +238,13 @@ async function runAndCollect(command: string, args: readonly string[]): Promise<
 }
 
 async function startLogcatTail(command: string, serial: string): Promise<AdbLogTail> {
-  const epoch = Number(
-    (await runAndCollect(command, ["-s", serial, "shell", "date", "+%s"])).trim(),
-  );
-  if (!Number.isFinite(epoch)) {
-    throw new Error("Failed to read device logcat start time.");
-  }
-  const startTime = (
-    await runAndCollect(command, [
-      "-s",
-      serial,
-      "shell",
-      `date -d @${epoch + 1} "+%m-%d %H:%M:%S.000"`,
-    ])
+  const timestamp = (
+    await runAndCollect(command, ["-s", serial, "shell", "date", "+%s.%N"])
   ).trim();
-  if (!startTime) {
+  // Older Android date implementations print N literally. Skip the partial second to avoid replaying history.
+  const wholeSeconds = /^(\d+)\.%?N$/.exec(timestamp);
+  const startTime = wholeSeconds ? `${Number(wholeSeconds[1]) + 1}.000` : timestamp;
+  if (!/^\d+\.\d{1,9}$/.test(startTime)) {
     throw new Error("Failed to read device logcat start time.");
   }
   const child = spawn(command, ["-s", serial, "logcat", "-v", "threadtime", "-T", startTime], {

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.2](https://github.com/arenahito/droid-webscr/compare/v0.6.1...v0.6.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **deps:** enforce the 24-hour release age for pnpm updates ([d7019ea](https://github.com/arenahito/droid-webscr/commit/d7019eaaafe80d0ed9703ff7fa95f0dcdd55b5a3))
+
+
+### Performance Improvements
+
+* optimize video streaming and device log handling ([700a8bb](https://github.com/arenahito/droid-webscr/commit/700a8bb7be9af6491b75efc546a56fbfb3e82374))
+
 ## [0.6.1](https://github.com/arenahito/droid-webscr/compare/v0.6.0...v0.6.1) (2026-09-12)
 
 

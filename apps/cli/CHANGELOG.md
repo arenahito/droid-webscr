@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.3](https://github.com/arenahito/droid-webscr/compare/v0.6.2...v0.6.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** bump @vitejs/plugin-react from 6.3.1 to 6.4.0 ([#25](https://github.com/arenahito/droid-webscr/issues/25)) ([44cbb0c](https://github.com/arenahito/droid-webscr/commit/44cbb0c5f97cd09fda72f279db8b4b42f40a17b6))
+* **deps:** bump lucide-react from 1.94.0 to 1.95.0 ([#27](https://github.com/arenahito/droid-webscr/issues/27)) ([1a1fc3f](https://github.com/arenahito/droid-webscr/commit/1a1fc3f9740c6f5ed31131d8c7c523f12ff9ad43))
+
 ## [0.6.2](https://github.com/arenahito/droid-webscr/compare/v0.6.1...v0.6.2) (2026-12-13)
 
 

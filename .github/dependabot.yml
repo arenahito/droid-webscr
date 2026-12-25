@@ -2,6 +2,10 @@ version: 2
 updates:
   - package-ecosystem: "npm"
     directory: "/"
+    commit-message:
+      prefix: "fix"
+      prefix-development: "chore"
+      include: "scope"
     schedule:
       interval: "cron"
       cronjob: "0 10 * * *"

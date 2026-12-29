@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.3](https://github.com/arenahito/droid-webscr/compare/v0.6.2...v0.6.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** bump @fastify/middie from 9.4.0 to 9.4.1 ([#32](https://github.com/arenahito/droid-webscr/issues/32)) ([324fd13](https://github.com/arenahito/droid-webscr/commit/324fd133723af336f66e3af00c650e7f2cc46d7d))
+* **deps:** bump @vitejs/plugin-react from 6.3.1 to 6.4.0 ([#25](https://github.com/arenahito/droid-webscr/issues/25)) ([44cbb0c](https://github.com/arenahito/droid-webscr/commit/44cbb0c5f97cd09fda72f279db8b4b42f40a17b6))
+* **deps:** bump lucide-react from 1.94.0 to 1.95.0 ([#27](https://github.com/arenahito/droid-webscr/issues/27)) ([1a1fc3f](https://github.com/arenahito/droid-webscr/commit/1a1fc3f9740c6f5ed31131d8c7c523f12ff9ad43))
+* **deps:** bump lucide-react from 1.95.0 to 1.96.0 ([#30](https://github.com/arenahito/droid-webscr/issues/30)) ([2e215ed](https://github.com/arenahito/droid-webscr/commit/2e215ed52f1eed47d0fa0690afc7adc093da21d6))
+* **deps:** bump vite from 8.4.5 to 8.4.6 ([#31](https://github.com/arenahito/droid-webscr/issues/31)) ([05097ec](https://github.com/arenahito/droid-webscr/commit/05097ec4266fbc779e297656d040b95908de4943))
+
 ## [0.6.2](https://github.com/arenahito/droid-webscr/compare/v0.6.1...v0.6.2) (2026-12-13)
 
 

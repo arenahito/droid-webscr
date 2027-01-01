@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.4](https://github.com/arenahito/droid-webscr/compare/v0.6.3...v0.6.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** bump ws to 8.23.4 to address two denial-of-service advisories ([#36](https://github.com/arenahito/droid-webscr/issues/36)) ([d8fb2b5](https://github.com/arenahito/droid-webscr/commit/d8fb2b539f3ae56e62ea7a82e2c1037ee762a170))
+
 ## [0.6.3](https://github.com/arenahito/droid-webscr/compare/v0.6.2...v0.6.3) (2026-12-29)
 
 
